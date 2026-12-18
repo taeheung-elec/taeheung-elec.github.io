@@ -102,7 +102,8 @@ window.CATALOG_DATA = {
   ],
 
   /* 품목 목록 — "n": 품목명, "ci": 대분류 번호, "si": 세부 분류 번호, "vat": VAT 구분,
-     "ns": 규격 개수, "rng": specs 목록의 [시작 위치, 개수], "images": 제품 사진 경로들 */
+     "ns": 규격 개수, "rng": specs 목록의 [시작 위치, 개수], "images": 제품 사진 경로들
+     "d": 제품 설명(선택, 없으면 생략) */
   "prods": [
     { "n": "GW,SF,SW 후렉시블", "ci": 0, "si": 0, "vat": "별도", "ns": 1, "pmin": 0, "pmax": 0, "rng": [0, 1], "images": ["images/conduct-fixble002-fb6c7a.webp", "images/conduct-fixble005-3c0870.webp", "images/conduct-fixble006-faffca.webp", "images/conduct-fixble004-a2cfce.webp", "images/conduct-fixble003-438f04.webp", "images/conduct-fixble5331-99edde.webp", "images/conduct-fixbleyj543-ec82af.webp", "images/conduct-fixble007-0ed91e.webp", "images/conduct-fixble008-176564.webp", "images/conduct-fixble009-e3221d.webp", "images/conduct-fixble048-9d2128.webp", "images/conduct-fixble049-6445f3.webp"] },
     { "n": "고장력비방수(SF&SUS)", "ci": 0, "si": 0, "vat": "별도", "ns": 45, "pmin": 0, "pmax": 0, "rng": [1, 45], "images": ["images/conduct-fixblecon2026-1-ee2a5a.webp", "images/conduct-fixblecon2026-91-59af18.webp", "images/conduct-fixble023-414aff.webp", "images/conduct-fixble024-f73cd7.webp"] },
