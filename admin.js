@@ -43,6 +43,7 @@
   let confirmCb = null;           // 확인 대화상자의 확인 콜백
   let uploadQueue = {};           // images/<파일> -> base64 (아직 GitHub에 올리지 않은 사진)
   let busy = false;               // 저장 작업 중 여부
+  let replacingIdx = -1;          // [변경] 버튼으로 교체하려는 사진의 순번 (0부터)
 
   /* ---------- 작은 도구 ---------- */
   function deepClone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -139,6 +140,29 @@
     PRODS.forEach(function (p) { (p.images || []).forEach(function (u) { used[u] = true; }); });
     Object.keys(uploadQueue).forEach(function (k) { if (!used[k]) delete uploadQueue[k]; });
     if (window.TH_ADMIN_IMG) Object.keys(window.TH_ADMIN_IMG).forEach(function (k) { if (!used[k]) delete window.TH_ADMIN_IMG[k]; });
+  }
+  /* 편집 도중 사진을 빼거나 바꿨을 때: 그 사진이 이번 편집에서 새로 고른 사진(uploadQueue)이고
+     다른 제품·편집 중인 초안 어디에도 남지 않았을 때만 업로드 대기열에서 지운다.
+     이미 GitHub에 있는 기존 사진 파일은 지우지 않는다(다른 품목이 함께 쓰고 있을 수 있음). */
+  function dropUploadIfUnused(path) {
+    if (!path || !uploadQueue[path]) return;
+    for (let i = 0; i < PRODS.length; i++) { if ((PRODS[i].images || []).indexOf(path) >= 0) return; }
+    if (editing && editing.draft && editing.draft.images.indexOf(path) >= 0) return;
+    delete uploadQueue[path];
+    if (window.TH_ADMIN_IMG) delete window.TH_ADMIN_IMG[path];
+  }
+  /* 사진 초안(images 배열)을 다루는 순수 함수들 — 개별 변경·삭제·대표(첫 번째)로 올리기 */
+  function draftImageReplace(draft, i, path) {
+    if (!draft || !draft.images || i == null || i < 0 || i >= draft.images.length) return null;
+    const old = draft.images[i]; draft.images[i] = path; return old;
+  }
+  function draftImageRemove(draft, i) {
+    if (!draft || !draft.images || i == null || i < 0 || i >= draft.images.length) return null;
+    return draft.images.splice(i, 1)[0];
+  }
+  function draftImageToFront(draft, i) {
+    if (!draft || !draft.images || i == null || i <= 0 || i >= draft.images.length) return false;
+    const x = draft.images.splice(i, 1)[0]; draft.images.unshift(x); return true;
   }
   function draftSpecsToRows(pi, specs) {
     return specs.map(function (r) { return [pi, r.gidx | 0, r.spec, r.unit, hasPrice(r.price) ? r.price : null, r.note]; });
@@ -447,11 +471,24 @@
     '.adm-tbl td:nth-child(5){width:52px}',
     '.adm-pv{font-size:.68rem;color:var(--inq);margin-top:2px;min-height:1em;font-family:var(--mono)}',
     '.adm-empty{color:var(--ink3);font-size:.78rem;text-align:center;padding:12px 6px;margin:0}',
-    '.adm-ths{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:7px}',
-    '.adm-th{position:relative;border:1px solid var(--line);border-radius:8px;background:#fff;padding:4px;display:flex;flex-direction:column;gap:3px}',
-    '.adm-th img{display:block;width:100%;height:76px;object-fit:contain}',
-    '.adm-thx{font-size:.68rem;color:#B3261E;background:#FDECEA;border:1px solid #E0B4AE;border-radius:5px;height:22px;cursor:pointer}',
-    '@media (prefers-color-scheme: dark){.adm-thx{color:#FFB4AB;background:#3A1D1B;border-color:#6B302B}}',
+    '.adm-ths{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:8px}',
+    '.adm-th{position:relative;border:1px solid var(--line);border-radius:9px;background:#fff;padding:5px;display:flex;flex-direction:column;gap:5px;min-width:0}',
+    '.adm-thimg{position:relative;display:flex;align-items:center;justify-content:center;height:88px;border-radius:6px;background:#fff;overflow:hidden}',
+    '.adm-thimg img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}',
+    '.adm-thno{position:absolute;left:4px;top:4px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:rgba(15,37,64,.82);color:#fff;font-size:.66rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}',
+    '.adm-thlead{position:absolute;right:4px;top:4px;padding:2px 6px;border-radius:4px;background:var(--accent);color:#20180A;font-size:.62rem;font-weight:800;line-height:1.2}',
+    '.adm-thbtns{display:flex;gap:4px}',
+    '.adm-thb{flex:1 1 0;min-width:0;min-height:32px;padding:0 4px;border-radius:6px;border:1px solid var(--line);background:var(--surface2);color:var(--ink);font-size:.72rem;font-weight:700;cursor:pointer;touch-action:manipulation;white-space:nowrap}',
+    '.adm-thb:hover{border-color:var(--brand)}',
+    '.adm-thb:active{transform:translateY(1px)}',
+    '.adm-thb.rep{color:#1F5F9E;border-color:#B9D5EE;background:#EAF4FD}',
+    '.adm-thb.del{color:#B3261E;border-color:#E0B4AE;background:#FDECEA}',
+    '.adm-thb.first{min-height:30px;font-size:.7rem;font-weight:600}',
+    '@media (prefers-color-scheme: dark){.adm-thb.rep{color:#9CCBFF;border-color:#2B4A6B;background:#152A3E}.adm-thb.del{color:#FFB4AB;border-color:#6B302B;background:#3A1D1B}}',
+    '.adm-imgmsg{font-size:.74rem;color:var(--ok);min-height:1em;line-height:1.45;margin:0}',
+    '.adm-imgmsg.err{color:#B3261E}',
+    '@media (prefers-color-scheme: dark){.adm-imgmsg.err{color:#FFB4AB}}',
+    '@media (max-width:560px){.adm-ths{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.adm-thimg{height:108px}.adm-thb{min-height:36px;font-size:.78rem}.adm-thb.first{min-height:34px}}',
     '.adm-err{font-size:.76rem;color:#B3261E;min-height:1em;line-height:1.45}',
     '.adm-err.ok{color:var(--ok)}',
     '@media (prefers-color-scheme: dark){.adm-err{color:#FFB4AB} .adm-err.ok{color:var(--ok)}}',
@@ -521,12 +558,13 @@
     const ov = byId('admOv'), b = byId('admBox'); if (!ov) return;
     if (b) b.classList.toggle('adm-narrow', !!narrow);
     ov.classList.add('on'); ov.setAttribute('aria-hidden', 'false');
+    try { ov.scrollTop = 0; } catch (e) {}
     document.body.classList.add('th-adm-lock');
   }
   function closeOverlay() {
     const ov = byId('admOv'); if (ov) { ov.classList.remove('on'); ov.setAttribute('aria-hidden', 'true'); }
     document.body.classList.remove('th-adm-lock');
-    editing = null; confirmCb = null;
+    editing = null; confirmCb = null; replacingIdx = -1;
   }
   function openConfirm(html, cb) {
     confirmCb = cb || null;
@@ -626,8 +664,20 @@
       '</tr>';
     }).join('');
     const imgCells = d.images.map(function (src, i) {
-      return '<div class="adm-th"><img src="' + esc(imgSrc(src)) + '" alt=""><button type="button" class="adm-thx" data-adm-imgdel="' + i + '">✕ 삭제</button></div>';
+      return '<div class="adm-th" data-imgcard="' + i + '">' +
+        '<div class="adm-thimg">' +
+          '<img src="' + esc(imgSrc(src)) + '" alt="사진 ' + (i + 1) + '">' +
+          '<span class="adm-thno">' + (i + 1) + '</span>' +
+          (i === 0 ? '<span class="adm-thlead">대표</span>' : '') +
+        '</div>' +
+        '<div class="adm-thbtns">' +
+          '<button type="button" class="adm-thb rep" data-adm-imgrep="' + i + '">변경</button>' +
+          '<button type="button" class="adm-thb del" data-adm-imgdel="' + i + '">삭제</button>' +
+        '</div>' +
+        (i > 0 ? '<button type="button" class="adm-thb first" data-adm-imgfirst="' + i + '">▲ 대표로</button>' : '') +
+      '</div>';
     }).join('');
+    const imgMsg = editing.msg ? '<p class="adm-imgmsg' + (editing.msgErr ? ' err' : '') + '" id="admImgMsg" role="status">' + esc(editing.msg) + '</p>' : '';
     return '<div class="adm-mhd"><h3>' + (isNew ? '＋ 새 제품 추가' : '✏️ 제품 편집') + '</h3><button type="button" class="adm-x" data-adm-mclose="1" aria-label="닫기">✕</button></div>' +
       '<div class="adm-mbd">' +
         '<div class="adm-grid2">' +
@@ -640,9 +690,11 @@
         '<div class="adm-tbl-wrap"><table class="adm-tbl"><thead><tr><th>규격명</th><th>단위</th><th>단가 (원)</th><th>비고</th><th></th></tr></thead><tbody>' +
           (specRows || '<tr><td colspan="5"><p class="adm-empty">규격이 없습니다. “＋ 규격 추가”를 눌러 주세요.</p></td></tr>') +
         '</tbody></table></div>' +
-        '<div class="adm-sec-h"><b>사진</b><span class="adm-hint">고른 사진은 최대 폭 ' + MAX_IMG_W + 'px WebP/JPEG로 자동 압축되어 저장 대기에 담깁니다.</span><button type="button" class="adm-b" data-adm-imgadd="1">＋ 사진 추가</button></div>' +
+        '<div class="adm-sec-h"><b>사진 <span class="adm-hint">' + d.images.length + '장</span></b><span class="adm-hint">사진마다 [변경]으로 바꾸거나 [삭제]로 뺄 수 있습니다. 고른 사진은 최대 폭 ' + MAX_IMG_W + 'px WebP/JPEG로 자동 압축됩니다.</span><button type="button" class="adm-b" data-adm-imgadd="1">＋ 사진 추가</button></div>' +
         '<input type="file" id="admFile" accept="image/*" multiple hidden>' +
-        '<div class="adm-ths">' + (imgCells || '<p class="adm-empty">사진이 없습니다.</p>') + '</div>' +
+        '<input type="file" id="admFileRep" accept="image/*" hidden>' +
+        '<div class="adm-ths">' + (imgCells || '<p class="adm-empty">사진이 없습니다. “＋ 사진 추가”를 눌러 주세요.</p>') + '</div>' +
+        imgMsg +
       '</div>' +
       '<div class="adm-mft"><button type="button" class="adm-b" data-adm-mclose="1">취소</button><span class="adm-sp"></span><button type="button" class="adm-b adm-primary" data-adm-applyprod="1">적용</button></div>';
   }
@@ -702,9 +754,11 @@
   async function onImageFiles(e) {
     const inp = e.target;
     const files = Array.prototype.slice.call(inp.files || []);
+    inp.value = '';
     if (!files.length || !editing) return;
     syncProductDraftFromDOM();
     setMsg('사진 준비 중…');
+    let added = 0;
     for (let i = 0; i < files.length; i++) {
       try {
         const out = await compressImage(files[i]);
@@ -715,23 +769,62 @@
         window.TH_ADMIN_IMG = window.TH_ADMIN_IMG || {};
         window.TH_ADMIN_IMG[path] = out.dataUrl;
         editing.draft.images.push(path);
+        added++;
       } catch (err) {
         toast('사진을 처리하지 못했습니다: ' + (err && err.message ? err.message : err));
       }
     }
     setMsg('');
+    if (editing) {
+      if (added) { editing.msg = '사진 ' + added + '장을 추가했습니다 — [적용]을 누르면 반영됩니다.'; editing.msgErr = false; }
+      mountProductModal(false);
+    }
+  }
+  /* [변경] 버튼으로 고른 사진 1장을 해당 순번 자리에 그대로 교체한다. */
+  async function onReplaceFile(e) {
+    const inp = e.target;
+    const file = inp.files && inp.files[0];
+    inp.value = '';
+    const idx = replacingIdx; replacingIdx = -1;
+    if (!file || !editing || idx < 0 || idx >= editing.draft.images.length) return;
+    syncProductDraftFromDOM();
+    setMsg('사진 준비 중…');
+    try {
+      const out = await compressImage(file);
+      if (!editing || idx >= editing.draft.images.length) return;
+      const name = 'up_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6) + '.' + out.ext;
+      const path = 'images/' + name;
+      uploadQueue[path] = out.base64;
+      window.TH_ADMIN_IMG = window.TH_ADMIN_IMG || {};
+      window.TH_ADMIN_IMG[path] = out.dataUrl;
+      const oldPath = draftImageReplace(editing.draft, idx, path);
+      dropUploadIfUnused(oldPath);
+      editing.msg = (idx + 1) + '번 사진을 바꿨습니다 — [적용]을 누르면 반영됩니다.';
+      editing.msgErr = false;
+    } catch (err) {
+      if (editing) {
+        editing.msg = '사진을 처리하지 못했습니다: ' + (err && err.message ? err.message : err);
+        editing.msgErr = true;
+      } else toast('사진을 처리하지 못했습니다: ' + (err && err.message ? err.message : err));
+    } finally {
+      setMsg('');
+    }
     if (editing) mountProductModal(false);
   }
   function mountProductModal(focusName) {
     const b = byId('admBox'); if (!b || !editing) return;
+    const ov = byId('admOv'); const sc = ov ? ov.scrollTop : 0;
     b.className = 'adm-modal';
     b.innerHTML = productModalHTML();
+    if (ov && !focusName) { try { ov.scrollTop = sc; } catch (e) {} }
     const ciSel = b.querySelector('#admCI');
     if (ciSel) ciSel.addEventListener('change', function () { syncProductDraftFromDOM(); editing.draft.ci = +ciSel.value; editing.draft.si = 0; mountProductModal(false); });
     const priceIns = b.querySelectorAll('input[data-sf="price"]');
     for (let i = 0; i < priceIns.length; i++) priceIns[i].addEventListener('input', onPriceInput);
     const fi = b.querySelector('#admFile');
     if (fi) fi.addEventListener('change', onImageFiles);
+    const fr = b.querySelector('#admFileRep');
+    if (fr) fr.addEventListener('change', onReplaceFile);
     const pn = b.querySelector('#admPN');
     if (pn && focusName) setTimeout(function () { try { pn.focus(); } catch (e) {} }, 30);
   }
@@ -849,7 +942,7 @@
     const tgt = e.target; if (!tgt || !tgt.closest) return;
     const ov = byId('admOv');
     if (ov && ov.classList.contains('on') && tgt === ov) { closeOverlay(); return; }
-    const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgdel],[data-adm-cfyes],[data-adm-cfno]');
+    const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgrep],[data-adm-imgdel],[data-adm-imgfirst],[data-adm-cfyes],[data-adm-cfno]');
     if (!el || !el.dataset) return;
     const d = el.dataset;
     if (d.admEdit != null) { const pi = +d.admEdit; editing = { pi: pi, draft: productDraftOf(pi) }; mountProductModal(true); openOverlay(); return; }
@@ -867,8 +960,42 @@
     if (d.admApplycfg != null) { onApplyConfig(); return; }
     if (d.admAddspec != null) { onAddSpecRow(); return; }
     if (d.admDelspec != null) { const i = +d.admDelspec; if (editing) { syncProductDraftFromDOM(); editing.draft.specs.splice(i, 1); mountProductModal(false); } return; }
-    if (d.admImgadd != null) { const b = byId('admBox'); const fi = b && b.querySelector('#admFile'); if (fi) { syncProductDraftFromDOM(); fi.click(); } return; }
-    if (d.admImgdel != null) { const i = +d.admImgdel; if (editing) { syncProductDraftFromDOM(); editing.draft.images.splice(i, 1); mountProductModal(false); } return; }
+    if (d.admImgadd != null) { const b = byId('admBox'); const fi = b && b.querySelector('#admFile'); if (fi) { syncProductDraftFromDOM(); fi.value = ''; fi.click(); } return; }
+    if (d.admImgrep != null) {
+      const i = +d.admImgrep;
+      if (editing && i >= 0 && i < editing.draft.images.length) {
+        syncProductDraftFromDOM(); replacingIdx = i;
+        const b = byId('admBox'); const fr = b && b.querySelector('#admFileRep');
+        if (fr) { fr.value = ''; fr.click(); }
+      }
+      return;
+    }
+    if (d.admImgdel != null) {
+      const i = +d.admImgdel;
+      if (editing) {
+        syncProductDraftFromDOM();
+        const old = draftImageRemove(editing.draft, i);
+        if (old != null) {
+          dropUploadIfUnused(old);
+          editing.msg = (i + 1) + '번 사진을 삭제했습니다 — [적용]을 누르면 반영됩니다.';
+          editing.msgErr = false;
+          mountProductModal(false);
+        }
+      }
+      return;
+    }
+    if (d.admImgfirst != null) {
+      const i = +d.admImgfirst;
+      if (editing) {
+        syncProductDraftFromDOM();
+        if (draftImageToFront(editing.draft, i)) {
+          editing.msg = (i + 1) + '번 사진을 대표(1번) 사진으로 올렸습니다 — [적용]을 누르면 반영됩니다.';
+          editing.msgErr = false;
+          mountProductModal(false);
+        }
+      }
+      return;
+    }
     if (d.admCfyes != null) { const cb = confirmCb; confirmCb = null; closeOverlay(); if (cb) cb(); return; }
     if (d.admCfno != null) { confirmCb = null; closeOverlay(); return; }
   }
@@ -932,7 +1059,11 @@
       productDraftOf: productDraftOf, cleanDraft: cleanDraft,
       applyProductEditData: applyProductEditData, addNewProductData: addNewProductData, deleteProductData: deleteProductData,
       currentPending: currentPending, takeSnapshot: takeSnapshot, restoreFromSnapshot: restoreFromSnapshot,
-      parsePrice: parsePrice, recalcCounts: recalcCounts, reindexCatalog: reindexCatalog
+      parsePrice: parsePrice, recalcCounts: recalcCounts, reindexCatalog: reindexCatalog,
+      draftImageReplace: draftImageReplace, draftImageRemove: draftImageRemove, draftImageToFront: draftImageToFront,
+      dropUploadIfUnused: dropUploadIfUnused,
+      uploadQueue: function () { return uploadQueue; },
+      queueUpload: function (p, b64) { uploadQueue[p] = b64; }
     }
   };
 })();
