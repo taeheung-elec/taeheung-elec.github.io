@@ -720,27 +720,27 @@
       }
     }
     setMsg('');
-    if (editing) mountProductModal();
+    if (editing) mountProductModal(false);
   }
-  function mountProductModal() {
+  function mountProductModal(focusName) {
     const b = byId('admBox'); if (!b || !editing) return;
     b.className = 'adm-modal';
     b.innerHTML = productModalHTML();
     const ciSel = b.querySelector('#admCI');
-    if (ciSel) ciSel.addEventListener('change', function () { syncProductDraftFromDOM(); editing.draft.ci = +ciSel.value; editing.draft.si = 0; mountProductModal(); });
+    if (ciSel) ciSel.addEventListener('change', function () { syncProductDraftFromDOM(); editing.draft.ci = +ciSel.value; editing.draft.si = 0; mountProductModal(false); });
     const priceIns = b.querySelectorAll('input[data-sf="price"]');
     for (let i = 0; i < priceIns.length; i++) priceIns[i].addEventListener('input', onPriceInput);
     const fi = b.querySelector('#admFile');
     if (fi) fi.addEventListener('change', onImageFiles);
     const pn = b.querySelector('#admPN');
-    if (pn) setTimeout(function () { try { pn.focus(); } catch (e) {} }, 30);
+    if (pn && focusName) setTimeout(function () { try { pn.focus(); } catch (e) {} }, 30);
   }
   function onAddSpecRow() {
     if (!editing) return;
     syncProductDraftFromDOM();
     const last = editing.draft.specs[editing.draft.specs.length - 1];
     editing.draft.specs.push({ gidx: last ? last.gidx : 0, spec: '', unit: '', price: null, note: '' });
-    mountProductModal();
+    mountProductModal(false);
   }
   function onApplyProduct() {
     if (!editing) return;
@@ -852,10 +852,10 @@
     const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgdel],[data-adm-cfyes],[data-adm-cfno]');
     if (!el || !el.dataset) return;
     const d = el.dataset;
-    if (d.admEdit != null) { const pi = +d.admEdit; editing = { pi: pi, draft: productDraftOf(pi) }; mountProductModal(); openOverlay(); return; }
+    if (d.admEdit != null) { const pi = +d.admEdit; editing = { pi: pi, draft: productDraftOf(pi) }; mountProductModal(true); openOverlay(); return; }
     if (d.admDel != null) { onDeleteProduct(+d.admDel); return; }
     if (d.admKey != null) { openKeyModal(); return; }
-    if (d.admAdd != null) { editing = { pi: -1, draft: productDraftOf(-1) }; mountProductModal(); openOverlay(); return; }
+    if (d.admAdd != null) { editing = { pi: -1, draft: productDraftOf(-1) }; mountProductModal(true); openOverlay(); return; }
     if (d.admCfg != null) { openConfigModal(); return; }
     if (d.admUndo != null) { onUndo(); return; }
     if (d.admSave != null) { onSave(); return; }
@@ -866,9 +866,9 @@
     if (d.admApplyprod != null) { onApplyProduct(); return; }
     if (d.admApplycfg != null) { onApplyConfig(); return; }
     if (d.admAddspec != null) { onAddSpecRow(); return; }
-    if (d.admDelspec != null) { const i = +d.admDelspec; if (editing) { syncProductDraftFromDOM(); editing.draft.specs.splice(i, 1); mountProductModal(); } return; }
+    if (d.admDelspec != null) { const i = +d.admDelspec; if (editing) { syncProductDraftFromDOM(); editing.draft.specs.splice(i, 1); mountProductModal(false); } return; }
     if (d.admImgadd != null) { const b = byId('admBox'); const fi = b && b.querySelector('#admFile'); if (fi) { syncProductDraftFromDOM(); fi.click(); } return; }
-    if (d.admImgdel != null) { const i = +d.admImgdel; if (editing) { syncProductDraftFromDOM(); editing.draft.images.splice(i, 1); mountProductModal(); } return; }
+    if (d.admImgdel != null) { const i = +d.admImgdel; if (editing) { syncProductDraftFromDOM(); editing.draft.images.splice(i, 1); mountProductModal(false); } return; }
     if (d.admCfyes != null) { const cb = confirmCb; confirmCb = null; closeOverlay(); if (cb) cb(); return; }
     if (d.admCfno != null) { confirmCb = null; closeOverlay(); return; }
   }
@@ -902,6 +902,7 @@
     on = false; window.TH_ADMIN_ON = false;
     closeOverlay();
     const bar = byId('admBar'); if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+    const ov = byId('admOv'); if (ov && ov.parentNode) { ov.parentNode.removeChild(ov); }
     const st = byId('admStyle'); if (st && st.parentNode) st.parentNode.removeChild(st);
     document.body.classList.remove('th-adm-on', 'th-adm-lock');
     try { document.body.style.removeProperty('--adm-h'); } catch (e) {}
