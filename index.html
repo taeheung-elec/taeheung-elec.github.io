@@ -698,7 +698,7 @@ render();
 /* ---------- 관리자 편집 모드: admin.js 는 관리자 모드일 때만 불러옵니다 ---------- */
 let admLoading = false;
 function loadAdmin() { if (window.TH_ADMIN) { window.TH_ADMIN.start(); return; } if (admLoading) return; admLoading = true;
-  const s = document.createElement('script'); s.src = 'admin.js'; s.id = 'admin-js';
+  const s = document.createElement('script'); s.src = 'admin.js?v=5'; s.id = 'admin-js';
   s.onload = function () { admLoading = false; if (window.TH_ADMIN) window.TH_ADMIN.start(); else toast('관리자 편집 기능을 불러오지 못했습니다'); };
   s.onerror = function () { admLoading = false; toast('관리자 편집 기능을 불러오지 못했습니다'); };
   document.body.appendChild(s);
