@@ -99,7 +99,17 @@
     uploadQueue = {};
     window.TH_ADMIN_IMG = {};
   }
+  function clampViewState() {
+    try {
+      if (typeof S === 'undefined') return;
+      if (S.cat >= 0 && !CATS[S.cat]) { S.cat = -1; S.sub = -1; }
+      if (S.sub >= 0 && !(CATS[S.cat] && CATS[S.cat].subs[S.sub])) S.sub = -1;
+      if (S.openProd >= PRODS.length) S.openProd = -1;
+      if (S.page < 1) S.page = 1;
+    } catch (e) {}
+  }
   function afterDataChange() {
+    clampViewState();
     if (typeof buildIndex === 'function') buildIndex();
     paintStatic();
     render();
@@ -227,6 +237,130 @@
     });
     d.images = (d.images || []).slice();
     return d;
+  }
+
+  /* ---------- 카테고리(대분류·소분류) 편집 ----------
+     모든 조작은 작업 초안(dr) 위에서 하고, [적용] 때 applyCategoryDraft 로 한 번에 반영한다.
+     · dr.cats   : 초안 CATS (대분류 { n, c, subs:[{n,c}, ...] })
+     · dr.assign : 품목별 [대분류 번호, 소분류 번호] 초안 (PRODS 와 같은 순서)
+     · dr.delProds : 함께 삭제하기로 한 품목 번호 목록 (적용 때 삭제) */
+  function catDraftFromState() {
+    return { cats: deepClone(CATS), assign: PRODS.map(function (p) { return [p.ci, p.si]; }), delProds: [] };
+  }
+  function catDraftRecalc(dr) {
+    const del = {}; dr.delProds.forEach(function (i) { del[i] = 1; });
+    dr.cats.forEach(function (c) { c.c = 0; c.subs.forEach(function (s) { s.c = 0; }); });
+    for (let pi = 0; pi < dr.assign.length; pi++) {
+      if (del[pi]) continue;
+      const a = dr.assign[pi]; if (!a) continue;
+      const c = dr.cats[a[0]]; if (!c) continue;
+      c.c++;
+      if (c.subs[a[1]]) c.subs[a[1]].c++;
+    }
+  }
+  function catDraftAddCat(dr, name) {
+    dr.cats.push({ n: String(name == null ? '' : name).trim(), c: 0, subs: [] });
+    return dr.cats.length - 1;
+  }
+  function catDraftRenameCat(dr, ci, name) {
+    if (!dr.cats[ci]) return false;
+    dr.cats[ci].n = String(name == null ? '' : name).trim(); return true;
+  }
+  function catDraftAddSub(dr, ci, name) {
+    if (!dr.cats[ci]) return -1;
+    dr.cats[ci].subs.push({ n: String(name == null ? '' : name).trim(), c: 0 });
+    catDraftRecalc(dr);
+    return dr.cats[ci].subs.length - 1;
+  }
+  function catDraftRenameSub(dr, ci, si, name) {
+    if (!dr.cats[ci] || !dr.cats[ci].subs[si]) return false;
+    dr.cats[ci].subs[si].n = String(name == null ? '' : name).trim(); return true;
+  }
+  /* 소분류를 다른 대분류의 끝으로 이동 (소속 품목의 대분류·소분류 번호도 함께 변경) */
+  function catDraftMoveSub(dr, fromCi, si, toCi) {
+    const fc = dr.cats[fromCi], tc = dr.cats[toCi];
+    if (!fc || !tc || !fc.subs[si] || fromCi === toCi) return false;
+    const sub = fc.subs.splice(si, 1)[0];
+    const newSi = tc.subs.length; tc.subs.push(sub);
+    for (let pi = 0; pi < dr.assign.length; pi++) {
+      const a = dr.assign[pi]; if (!a || a[0] !== fromCi) continue;
+      if (a[1] === si) dr.assign[pi] = [toCi, newSi];
+      else if (a[1] > si) dr.assign[pi] = [fromCi, a[1] - 1];
+    }
+    catDraftRecalc(dr); return true;
+  }
+  /* 소분류 삭제 — 소속 품목은 같은 대분류의 다른 소분류(toSi)로 옮긴 뒤 삭제 */
+  function catDraftDeleteSubMove(dr, ci, si, toSi) {
+    const c = dr.cats[ci];
+    if (!c || !c.subs[si] || si === toSi || !c.subs[toSi]) return false;
+    const target = toSi > si ? toSi - 1 : toSi;
+    for (let pi = 0; pi < dr.assign.length; pi++) {
+      const a = dr.assign[pi]; if (!a || a[0] !== ci) continue;
+      if (a[1] === si) dr.assign[pi] = [ci, target];
+      else if (a[1] > si) dr.assign[pi] = [ci, a[1] - 1];
+    }
+    c.subs.splice(si, 1); catDraftRecalc(dr); return true;
+  }
+  /* 소분류 삭제 — 소속 품목도 함께 삭제 (빈 소분류면 품목 삭제 없이 소분류만 삭제) */
+  function catDraftDeleteSubAll(dr, ci, si) {
+    const c = dr.cats[ci];
+    if (!c || !c.subs[si]) return false;
+    const del = {}; dr.delProds.forEach(function (i) { del[i] = 1; });
+    for (let pi = 0; pi < dr.assign.length; pi++) {
+      const a = dr.assign[pi]; if (!a || a[0] !== ci) continue;
+      if (a[1] === si) { if (!del[pi]) { dr.delProds.push(pi); del[pi] = 1; } }
+      else if (a[1] > si) dr.assign[pi] = [ci, a[1] - 1];
+    }
+    c.subs.splice(si, 1); catDraftRecalc(dr); return true;
+  }
+  /* 대분류 삭제 — 소분류(과 품목)는 다른 대분류(toCi) 끝으로 옮기고 이 대분류만 삭제 */
+  function catDraftDeleteCatMove(dr, ci, toCi) {
+    const c = dr.cats[ci], tc = dr.cats[toCi];
+    if (!c || !tc || ci === toCi) return false;
+    const base = tc.subs.length;
+    const toCiNew = toCi > ci ? toCi - 1 : toCi;   // ci 삭제 후 번호가 하나씩 당겨진다
+    c.subs.forEach(function (s) { tc.subs.push(s); });
+    for (let pi = 0; pi < dr.assign.length; pi++) {
+      const a = dr.assign[pi]; if (!a) continue;
+      if (a[0] === ci) dr.assign[pi] = [toCiNew, base + a[1]];
+      else if (a[0] > ci) dr.assign[pi] = [a[0] - 1, a[1]];
+    }
+    dr.cats.splice(ci, 1); catDraftRecalc(dr); return true;
+  }
+  /* 대분류 삭제 — 소분류와 소속 품목도 함께 삭제 */
+  function catDraftDeleteCatAll(dr, ci) {
+    const c = dr.cats[ci]; if (!c) return false;
+    const del = {}; dr.delProds.forEach(function (i) { del[i] = 1; });
+    for (let pi = 0; pi < dr.assign.length; pi++) {
+      const a = dr.assign[pi]; if (!a) continue;
+      if (a[0] === ci) { if (!del[pi]) { dr.delProds.push(pi); del[pi] = 1; } }
+      else if (a[0] > ci) dr.assign[pi] = [a[0] - 1, a[1]];
+    }
+    dr.cats.splice(ci, 1); catDraftRecalc(dr); return true;
+  }
+  function catDraftIsDirty(dr) {
+    if (dr.delProds.length) return true;
+    if (JSON.stringify(dr.cats) !== JSON.stringify(CATS)) return true;
+    for (let pi = 0; pi < PRODS.length; pi++) {
+      const a = dr.assign[pi]; if (!a) continue;
+      if (a[0] !== PRODS[pi].ci || a[1] !== PRODS[pi].si) return true;
+    }
+    return false;
+  }
+  /* 초안을 실제 데이터(CATS·PRODS·SPECS)에 반영한다. */
+  function applyCategoryDraft(dr) {
+    const del = {}; dr.delProds.forEach(function (i) { del[i] = 1; });
+    for (let pi = 0; pi < PRODS.length; pi++) {
+      if (del[pi]) continue;
+      const a = dr.assign[pi]; if (!a) continue;
+      if (dr.cats[a[0]] && dr.cats[a[0]].subs[a[1]]) { PRODS[pi].ci = a[0]; PRODS[pi].si = a[1]; }
+    }
+    replaceArray(CATS, deepClone(dr.cats));
+    dr.delProds.slice().sort(function (a, b) { return b - a; }).forEach(function (pi) {
+      if (PRODS[pi]) deleteProductData(pi);
+    });
+    reindexCatalog();
+    return true;
   }
 
   /* ---------- data/catalog.js 만들기 (build_site.py 와 같은 보기 좋은 형식) ---------- */
@@ -493,6 +627,34 @@
     '.adm-err.ok{color:var(--ok)}',
     '@media (prefers-color-scheme: dark){.adm-err{color:#FFB4AB} .adm-err.ok{color:var(--ok)}}',
     '.adm-confirm{font-size:.88rem;line-height:1.55;margin:4px 0}',
+    '.adm-empty.sm{padding:4px 6px;text-align:left}',
+    '.adm-catmsg{font-size:.76rem;color:var(--ok);min-height:1em;line-height:1.45;margin:0}',
+    '.adm-catmsg:empty{display:none}',
+    '.adm-addcat{display:flex;gap:6px;align-items:center;background:var(--surface2);border:1px dashed var(--line);border-radius:9px;padding:7px}',
+    '.adm-addcat .adm-in{flex:1 1 auto;min-width:0}',
+    '.adm-catcard{border:1px solid var(--line);border-radius:9px;padding:8px;display:flex;flex-direction:column;gap:6px;background:var(--surface)}',
+    '.adm-catrow{display:flex;flex-wrap:wrap;align-items:center;gap:5px}',
+    '.adm-catnum{font-family:var(--mono);font-size:.7rem;color:var(--accent);min-width:20px;font-weight:700}',
+    '.adm-catnm{font-size:.86rem;flex:1 1 120px;min-width:0;word-break:keep-all;overflow-wrap:anywhere}',
+    '.adm-catct{font-size:.7rem;color:var(--ink3);white-space:nowrap;font-family:var(--mono)}',
+    '.adm-catbtns{display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:auto}',
+    '.adm-subwrap{display:flex;flex-direction:column;gap:4px;padding-left:6px;border-left:2px solid var(--line2);margin-left:4px}',
+    '.adm-subrow{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 0}',
+    '.adm-subnm{flex:1 1 130px;min-width:0;font-size:.78rem;overflow-wrap:anywhere}',
+    '.adm-subtag{display:inline-block;font-size:.6rem;font-weight:700;color:var(--ink3);border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-right:4px;vertical-align:1px}',
+    '.adm-subct{font-family:var(--mono);font-size:.68rem;color:var(--ink3);min-width:22px;text-align:right}',
+    '.adm-movsel{flex:0 1 148px;min-width:100px;max-width:190px;font-size:.72rem}',
+    '.adm-addsub{display:flex;gap:4px;align-items:center;margin-top:2px}',
+    '.adm-addsub .adm-in{flex:1 1 auto;min-width:0}',
+    '.adm-dlg{border:1px solid var(--accent);border-radius:10px;padding:10px;background:var(--surface2);display:flex;flex-direction:column;gap:8px}',
+    '.adm-dlg h4{margin:0;font-size:.88rem}',
+    '.adm-dlgbox{border:1px solid var(--line);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;background:var(--surface)}',
+    '.adm-dlgt{font-size:.76rem;color:var(--ink)}',
+    '.adm-dlgrow{display:flex;flex-wrap:wrap;gap:4px;align-items:center}',
+    '.adm-dlgrow .adm-in{flex:1 1 140px;min-width:0}',
+    '.adm-chk{display:flex;align-items:flex-start;gap:6px;font-size:.76rem;color:var(--ink);line-height:1.5;cursor:pointer}',
+    '.adm-chk input{margin-top:3px;flex:0 0 auto;width:16px;height:16px}',
+    '@media (max-width:560px){.adm-movsel{flex:1 1 100%;max-width:none}.adm-subrow .adm-b,.adm-catbtns .adm-b,.adm-addsub .adm-b,.adm-addcat .adm-b{min-height:32px}.adm-catbtns{width:100%;margin-left:0}.adm-catbtns .adm-b{flex:1 1 auto}}',
     'body.th-adm-lock{overflow:hidden}'
   ].join('\n');
 
@@ -513,6 +675,7 @@
         '<button type="button" class="adm-b" data-adm-key="1">저장 키 설정</button>' +
         '<span class="adm-sep"></span>' +
         '<button type="button" class="adm-b" data-adm-add="1">＋ 새 제품 추가</button>' +
+        '<button type="button" class="adm-b" data-adm-cats="1">🗂️ 카테고리 관리</button>' +
         '<button type="button" class="adm-b" data-adm-cfg="1">회사 정보·문구 수정</button>' +
         '<span class="adm-sp"></span>' +
         '<span class="adm-pend" id="admPend">변경 없음</span>' +
@@ -651,7 +814,9 @@
     const d = editing.draft, isNew = editing.pi < 0;
     const catOpts = CATS.map(function (c, i) { return '<option value="' + i + '"' + (i === d.ci ? ' selected' : '') + '>' + esc(c.n) + '</option>'; }).join('');
     const catObj = CATS[d.ci] || CATS[0] || { subs: [] };
-    const subOpts = catObj.subs.map(function (s, j) { return '<option value="' + j + '"' + (j === d.si ? ' selected' : '') + '>' + esc(s.n) + '</option>'; }).join('');
+    const subOpts = catObj.subs.length
+      ? catObj.subs.map(function (s, j) { return '<option value="' + j + '"' + (j === d.si ? ' selected' : '') + '>' + esc(s.n) + '</option>'; }).join('')
+      : '<option value="">(소분류 없음 — 카테고리 관리에서 추가)</option>';
     const specRows = d.specs.map(function (r, i) {
       const pv = hasPrice(r.price) ? num(r.price) + '원' : (SITE_CONFIG.defaultPriceLabel || '별도문의');
       return '<tr>' +
@@ -682,7 +847,7 @@
       '<div class="adm-mbd">' +
         '<div class="adm-grid2">' +
           '<div class="adm-row full"><label class="adm-lb" for="admPN">제품명</label><input type="text" id="admPN" class="adm-in" value="' + esc(d.n) + '" placeholder="예) GW,SF,SW 후렉시블"></div>' +
-          '<div class="adm-row"><label class="adm-lb" for="admCI">대분류</label><select id="admCI" class="adm-in">' + catOpts + '</select></div>' +
+          '<div class="adm-row"><label class="adm-lb" for="admCI">대분류 <span class="adm-hint">상단 [카테고리 관리]에서 추가·수정·이동</span></label><select id="admCI" class="adm-in">' + catOpts + '</select></div>' +
           '<div class="adm-row"><label class="adm-lb" for="admSI">소분류</label><select id="admSI" class="adm-in">' + subOpts + '</select></div>' +
           '<div class="adm-row full"><label class="adm-lb" for="admPD">설명 / 비고 <span class="adm-hint">(선택 — 카드와 상세 화면에 표시)</span></label><textarea id="admPD" class="adm-in" rows="2" placeholder="예) 방수·방폭용, 재고 문의">' + esc(d.d || '') + '</textarea></div>' +
         '</div>' +
@@ -704,7 +869,7 @@
     const b = byId('admBox'); if (!b) return;
     const pn = b.querySelector('#admPN'); if (pn) editing.draft.n = pn.value;
     const ci = b.querySelector('#admCI'); if (ci) editing.draft.ci = +ci.value;
-    const si = b.querySelector('#admSI'); if (si) editing.draft.si = +si.value;
+    const si = b.querySelector('#admSI'); if (si) editing.draft.si = si.value === '' ? -1 : +si.value;
     const pd = b.querySelector('#admPD'); if (pd) editing.draft.d = pd.value;
     const ins = b.querySelectorAll('input[data-sf]');
     for (let i = 0; i < ins.length; i++) {
@@ -818,7 +983,7 @@
     b.innerHTML = productModalHTML();
     if (ov && !focusName) { try { ov.scrollTop = sc; } catch (e) {} }
     const ciSel = b.querySelector('#admCI');
-    if (ciSel) ciSel.addEventListener('change', function () { syncProductDraftFromDOM(); editing.draft.ci = +ciSel.value; editing.draft.si = 0; mountProductModal(false); });
+    if (ciSel) ciSel.addEventListener('change', function () { syncProductDraftFromDOM(); editing.draft.ci = +ciSel.value; editing.draft.si = (CATS[editing.draft.ci] && CATS[editing.draft.ci].subs.length) ? 0 : -1; mountProductModal(false); });
     const priceIns = b.querySelectorAll('input[data-sf="price"]');
     for (let i = 0; i < priceIns.length; i++) priceIns[i].addEventListener('input', onPriceInput);
     const fi = b.querySelector('#admFile');
@@ -844,7 +1009,8 @@
       return;
     }
     const d = cleanDraft(editing.draft);
-    if (!CATS[d.ci] || !CATS[d.ci].subs[d.si]) { toast('대분류·소분류를 선택해 주세요'); return; }
+    if (!CATS[d.ci]) { toast('대분류를 선택해 주세요'); return; }
+    if (!CATS[d.ci].subs[d.si]) { toast(CATS[d.ci].subs.length ? '소분류를 선택해 주세요' : '이 대분류에는 소분류가 없습니다 — [카테고리 관리]에서 먼저 추가해 주세요'); return; }
     const pi = editing.pi, wasNew = pi < 0;
     closeOverlay();
     let newPi = -1;
@@ -865,6 +1031,283 @@
       afterDataChange();
       toast('“' + p.n + '” 제품을 삭제했습니다 — 아직 저장 전입니다');
     });
+  }
+
+  /* ---------- 카테고리 관리 모달 (대분류 추가·이름 변경·삭제 / 소분류 추가·이름 변경·삭제·다른 대분류로 이동) ---------- */
+  function catModalShell(bodyHtml, footHtml) {
+    return '<div class="adm-mhd"><h3>🗂️ 카테고리 관리</h3><button type="button" class="adm-x" data-adm-mclose="1" aria-label="닫기">✕</button></div>' +
+      '<div class="adm-mbd">' + bodyHtml + '</div>' +
+      '<div class="adm-mft">' + footHtml + '</div>';
+  }
+  function catListHTML(dr, msg) {
+    let liveCount = 0;
+    for (let i = 0; i < dr.assign.length; i++) { if (dr.delProds.indexOf(i) < 0) liveCount++; }
+    const addCat = '<div class="adm-addcat"><input type="text" class="adm-in sm" id="admNewCat" placeholder="새 대분류 이름" aria-label="새 대분류 이름" maxlength="60"><button type="button" class="adm-b adm-primary sm" data-catop="addcat">＋ 대분류 추가</button></div>';
+    const cards = dr.cats.map(function (c, ci) {
+      const others = dr.cats.map(function (x, i) { return i === ci ? '' : '<option value="' + i + '">' + esc(x.n) + '</option>'; }).join('');
+      const subs = c.subs.map(function (s, si) {
+        const moveSel = dr.cats.length > 1
+          ? '<select class="adm-in sm adm-movsel" data-movesel="' + ci + ':' + si + '" aria-label="' + esc(s.n) + '을 옮길 대분류"><option value="">다른 대분류로 이동…</option>' + others + '</select>' +
+            '<button type="button" class="adm-b sm adm-moveb" data-catop="move" data-ci="' + ci + '" data-si="' + si + '">이동</button>'
+          : '';
+        return '<div class="adm-subrow" data-subrow="' + ci + ':' + si + '">' +
+          '<span class="adm-subnm"><span class="adm-subtag">소분류</span>' + esc(s.n) + '</span>' +
+          '<span class="adm-subct">' + s.c + '</span>' +
+          '<button type="button" class="adm-b sm" data-catop="renamesub" data-ci="' + ci + '" data-si="' + si + '">✏️ 이름 변경</button>' +
+          moveSel +
+          '<button type="button" class="adm-b adm-danger sm" data-catop="delsub" data-ci="' + ci + '" data-si="' + si + '">삭제</button>' +
+        '</div>';
+      }).join('');
+      return '<div class="adm-catcard" data-catcard="' + ci + '">' +
+        '<div class="adm-catrow">' +
+          '<span class="adm-catnum">' + String(ci + 1).padStart(2, '0') + '</span>' +
+          '<b class="adm-catnm">' + esc(c.n) + '</b>' +
+          '<span class="adm-catct">' + c.c + ' 품목</span>' +
+          '<span class="adm-catbtns"><button type="button" class="adm-b sm" data-catop="renamecat" data-ci="' + ci + '">✏️ 이름 변경</button>' +
+          '<button type="button" class="adm-b adm-danger sm" data-catop="delcat" data-ci="' + ci + '">🗑️ 대분류 삭제</button></span>' +
+        '</div>' +
+        '<div class="adm-subwrap">' + (subs || '<p class="adm-empty sm">소분류가 없습니다. 아래에서 추가해 주세요.</p>') +
+          '<div class="adm-addsub"><input type="text" class="adm-in sm" data-newsub="' + ci + '" placeholder="새 소분류 이름" aria-label="' + esc(c.n) + ' 새 소분류 이름" maxlength="60"><button type="button" class="adm-b sm" data-catop="addsub" data-ci="' + ci + '">＋ 소분류 추가</button></div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+    return catModalShell(
+      '<p class="adm-note">대분류·소분류를 <b>추가·이름 변경·삭제</b>할 수 있고, 소분류는 <b>다른 대분류로 이동</b>할 수 있습니다. 바꾼 내용은 <b>[적용]</b>을 눌러야 홈페이지와 저장 대기에 반영됩니다.</p>' +
+      '<div class="adm-catmsg" id="admCatMsg" role="status">' + (msg ? esc(msg) : '') + '</div>' +
+      addCat + cards,
+      '<button type="button" class="adm-b" data-adm-mclose="1">취소</button><span class="adm-sp"></span>' +
+      '<span class="adm-hint">대분류 ' + dr.cats.length + '개 · 품목 ' + liveCount + '개</span>' +
+      '<button type="button" class="adm-b adm-primary" data-catop="apply">적용</button>'
+    );
+  }
+  function catDialogHTML(dr, dlg, msg) {
+    const err = '<div class="adm-err" id="admDlgMsg" role="status">' + (msg ? esc(msg) : '') + '</div>';
+    if (dlg.type === 'renamecat') {
+      const c = dr.cats[dlg.ci]; if (!c) return '';
+      return catModalShell(
+        '<div class="adm-dlg"><h4>✏️ 대분류 이름 변경</h4>' +
+        '<label class="adm-lb" for="admCatRename">대분류 이름</label>' +
+        '<input type="text" class="adm-in" id="admCatRename" value="' + esc(c.n) + '" maxlength="60">' + err +
+        '</div>',
+        '<button type="button" class="adm-b" data-catop="dlgcancel">취소</button><span class="adm-sp"></span>' +
+        '<button type="button" class="adm-b adm-primary" data-catop="renamecat-ok" data-ci="' + dlg.ci + '">이름 변경</button>'
+      );
+    }
+    if (dlg.type === 'renamesub') {
+      const c = dr.cats[dlg.ci], s = c && c.subs[dlg.si]; if (!s) return '';
+      return catModalShell(
+        '<div class="adm-dlg"><h4>✏️ 소분류 이름 변경</h4>' +
+        '<p class="adm-note">대분류: <b>' + esc(c.n) + '</b> · 소속 품목 ' + s.c + '개</p>' +
+        '<label class="adm-lb" for="admSubRename">소분류 이름</label>' +
+        '<input type="text" class="adm-in" id="admSubRename" value="' + esc(s.n) + '" maxlength="60">' + err +
+        '</div>',
+        '<button type="button" class="adm-b" data-catop="dlgcancel">취소</button><span class="adm-sp"></span>' +
+        '<button type="button" class="adm-b adm-primary" data-catop="renamesub-ok" data-ci="' + dlg.ci + '" data-si="' + dlg.si + '">이름 변경</button>'
+      );
+    }
+    if (dlg.type === 'cat') {
+      const c = dr.cats[dlg.ci]; if (!c) return '';
+      if (!c.subs.length && c.c === 0) {
+        return catModalShell(
+          '<p class="adm-confirm">대분류 “<b>' + esc(c.n) + '</b>”을(를) 삭제할까요?<br><span class="adm-hint">이 대분류에는 소분류·품목이 없습니다.</span></p>' + err,
+          '<button type="button" class="adm-b" data-catop="dlgcancel">취소</button><span class="adm-sp"></span>' +
+          '<button type="button" class="adm-b adm-danger" data-catop="delfree" data-ci="' + dlg.ci + '">대분류 삭제</button>'
+        );
+      }
+      const otherOpts = dr.cats.map(function (x, i) { return i === dlg.ci ? '' : '<option value="' + i + '">' + esc(x.n) + '</option>'; }).join('');
+      const canMove = c.subs.length > 0 && dr.cats.length > 1;
+      const delLabel = c.subs.length ? ('소분류 ' + c.subs.length + '개' + (c.c ? '와 품목 ' + c.c + '개' : '') + '를') : ('품목 ' + c.c + '개를');
+      return catModalShell(
+        '<div class="adm-dlg"><h4>🗑️ 대분류 “' + esc(c.n) + '” 삭제</h4>' +
+        '<p class="adm-note">이 대분류에 <b>소분류 ' + c.subs.length + '개 · 품목 ' + c.c + '개</b>가 있습니다. 실수로 지우지 않도록 아래에서 처리 방법을 선택해 주세요.</p>' +
+        (canMove
+          ? '<div class="adm-dlgbox"><b class="adm-dlgt">방법 1 · 다른 대분류로 옮기고 삭제</b>' +
+            '<div class="adm-dlgrow"><select class="adm-in sm" id="admCatMoveTo" aria-label="옮길 대분류">' + otherOpts + '</select>' +
+            '<button type="button" class="adm-b sm" data-catop="delmove" data-ci="' + dlg.ci + '">옮기고 삭제</button></div>' +
+            '<p class="adm-hint">소분류 ' + c.subs.length + '개' + (c.c ? '와 품목 ' + c.c + '개' : '') + '가 선택한 대분류 끝으로 옮겨진 뒤 이 대분류만 삭제됩니다.</p></div>'
+          : (c.subs.length ? '<p class="adm-hint">다른 대분류가 없어 옮길 수 없습니다. 먼저 새 대분류를 추가하거나 아래에서 함께 삭제해 주세요.</p>' : '')) +
+        '<div class="adm-dlgbox"><b class="adm-dlgt">방법 2 · 함께 삭제</b>' +
+        '<label class="adm-chk"><input type="checkbox" data-cat-ack="cat"><span>' + delLabel + ' <b>함께 삭제</b>하는 것을 확인합니다.<br><span class="adm-hint">[적용] 전에는 [되돌리기]로 원복할 수 있습니다.</span></span></label>' +
+        '<button type="button" class="adm-b adm-danger sm" id="admDelAllBtn" data-catop="delall" data-ci="' + dlg.ci + '" disabled>🗑️ 대분류와 함께 삭제</button></div>' +
+        err + '</div>',
+        '<button type="button" class="adm-b" data-catop="dlgcancel">← 돌아가기</button>'
+      );
+    }
+    if (dlg.type === 'sub') {
+      const c = dr.cats[dlg.ci], s = c && c.subs[dlg.si]; if (!s) return '';
+      if (!s.c) {
+        return catModalShell(
+          '<p class="adm-confirm">소분류 “<b>' + esc(s.n) + '</b>”을(를) 삭제할까요?<br><span class="adm-hint">이 소분류에는 품목이 없습니다.</span></p>' + err,
+          '<button type="button" class="adm-b" data-catop="dlgcancel">취소</button><span class="adm-sp"></span>' +
+          '<button type="button" class="adm-b adm-danger" data-catop="delfree" data-ci="' + dlg.ci + '" data-si="' + dlg.si + '">소분류 삭제</button>'
+        );
+      }
+      const otherSubOpts = c.subs.map(function (x, j) { return j === dlg.si ? '' : '<option value="' + j + '">' + esc(x.n) + '</option>'; }).join('');
+      const canMove = c.subs.length > 1;
+      return catModalShell(
+        '<div class="adm-dlg"><h4>🗑️ 소분류 “' + esc(s.n) + '” 삭제</h4>' +
+        '<p class="adm-note">이 소분류에 <b>품목 ' + s.c + '개</b>가 있습니다. 실수로 지우지 않도록 아래에서 처리 방법을 선택해 주세요.</p>' +
+        (canMove
+          ? '<div class="adm-dlgbox"><b class="adm-dlgt">방법 1 · 같은 대분류의 다른 소분류로 옮기고 삭제</b>' +
+            '<div class="adm-dlgrow"><select class="adm-in sm" id="admSubMoveTo" aria-label="옮길 소분류">' + otherSubOpts + '</select>' +
+            '<button type="button" class="adm-b sm" data-catop="delmove" data-ci="' + dlg.ci + '" data-si="' + dlg.si + '">옮기고 삭제</button></div>' +
+            '<p class="adm-hint">품목 ' + s.c + '개가 선택한 소분류로 옮겨진 뒤 이 소분류만 삭제됩니다.</p></div>'
+          : '<p class="adm-hint">같은 대분류에 다른 소분류가 없어 옮길 수 없습니다. 먼저 소분류를 추가하거나 아래에서 함께 삭제해 주세요.</p>') +
+        '<div class="adm-dlgbox"><b class="adm-dlgt">방법 2 · 함께 삭제</b>' +
+        '<label class="adm-chk"><input type="checkbox" data-cat-ack="sub"><span>품목 ' + s.c + '개를 <b>함께 삭제</b>하는 것을 확인합니다.<br><span class="adm-hint">[적용] 전에는 [되돌리기]로 원복할 수 있습니다.</span></span></label>' +
+        '<button type="button" class="adm-b adm-danger sm" id="admDelAllBtn" data-catop="delall" data-ci="' + dlg.ci + '" data-si="' + dlg.si + '" disabled>🗑️ 소분류와 품목 함께 삭제</button></div>' +
+        err + '</div>',
+        '<button type="button" class="adm-b" data-catop="dlgcancel">← 돌아가기</button>'
+      );
+    }
+    return '';
+  }
+  function catModalHTML(dr, dlg, msg) {
+    return dlg ? catDialogHTML(dr, dlg, msg) : catListHTML(dr, msg);
+  }
+  function mountCatModal() {
+    const b = byId('admBox'); if (!b || !editing || editing.kind !== 'cats') return;
+    const ov = byId('admOv'); const sc = ov ? ov.scrollTop : 0;
+    b.className = 'adm-modal';
+    b.innerHTML = catModalHTML(editing.draft, editing.dlg, editing.msg);
+    if (ov) { try { ov.scrollTop = sc; } catch (e) {} }
+  }
+  function setCatModalMsg(text) {
+    if (!editing) return;
+    editing.msg = text || '';
+    const el = byId('admCatMsg') || byId('admDlgMsg');
+    if (el) el.textContent = text || '';
+  }
+  function openCatModal() {
+    editing = { kind: 'cats', draft: catDraftFromState(), dlg: null, msg: '' };
+    mountCatModal();
+    openOverlay();
+    const inp = byId('admNewCat'); if (inp && inp.focus) { try { inp.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  function onApplyCategories() {
+    if (!editing || editing.kind !== 'cats') return;
+    const dr = editing.draft;
+    for (let i = 0; i < dr.cats.length; i++) {
+      const nm = String(dr.cats[i].n == null ? '' : dr.cats[i].n).trim();
+      if (!nm) { setCatModalMsg('대분류 이름을 비울 수 없습니다. (' + (i + 1) + '번째)'); return; }
+      dr.cats[i].n = nm;
+      for (let j = 0; j < dr.cats[i].subs.length; j++) {
+        const sn = String(dr.cats[i].subs[j].n == null ? '' : dr.cats[i].subs[j].n).trim();
+        if (!sn) { setCatModalMsg('소분류 이름을 비울 수 없습니다. (' + nm + ' ' + (j + 1) + '번째)'); return; }
+        dr.cats[i].subs[j].n = sn;
+      }
+    }
+    if (!catDraftIsDirty(dr)) { closeOverlay(); toast('변경된 카테고리가 없습니다'); return; }
+    closeOverlay();
+    applyCategoryDraft(dr);
+    afterDataChange();
+    toast('카테고리 변경을 적용했습니다 — 아직 저장 전입니다');
+  }
+  function onCatOp(d, el) {
+    if (!editing || editing.kind !== 'cats') return;
+    const dr = editing.draft;
+    const b = byId('admBox');
+    const op = d.catop;
+    const ci = d.ci != null ? +d.ci : -1;
+    const si = d.si != null ? +d.si : -1;
+    if (op === 'addcat') {
+      const inp = byId('admNewCat');
+      const nm = String(inp && inp.value || '').trim();
+      if (!nm) { setCatModalMsg('새 대분류 이름을 입력해 주세요.'); if (inp && inp.focus) inp.focus(); return; }
+      catDraftAddCat(dr, nm);
+      editing.msg = '새 대분류 “' + nm + '”을(를) 추가했습니다 — [적용]을 누르면 반영됩니다.';
+      mountCatModal(); return;
+    }
+    if (op === 'addsub') {
+      if (!dr.cats[ci]) return;
+      const inp = b && b.querySelector('[data-newsub="' + ci + '"]');
+      const nm = String(inp && inp.value || '').trim();
+      if (!nm) { setCatModalMsg('새 소분류 이름을 입력해 주세요.'); if (inp && inp.focus) inp.focus(); return; }
+      catDraftAddSub(dr, ci, nm);
+      editing.msg = '“' + dr.cats[ci].n + '”에 소분류 “' + nm + '”을(를) 추가했습니다 — [적용]을 누르면 반영됩니다.';
+      mountCatModal(); return;
+    }
+    if (op === 'renamecat') {
+      editing.dlg = { type: 'renamecat', ci: ci }; editing.msg = ''; mountCatModal();
+      const inp = byId('admCatRename'); if (inp) { try { inp.focus({ preventScroll: true }); if (inp.select) inp.select(); } catch (e) {} }
+      return;
+    }
+    if (op === 'renamesub') {
+      editing.dlg = { type: 'renamesub', ci: ci, si: si }; editing.msg = ''; mountCatModal();
+      const inp = byId('admSubRename'); if (inp) { try { inp.focus({ preventScroll: true }); if (inp.select) inp.select(); } catch (e) {} }
+      return;
+    }
+    if (op === 'renamecat-ok') {
+      const inp = byId('admCatRename'); const nm = String(inp && inp.value || '').trim();
+      if (!nm) { setCatModalMsg('대분류 이름을 입력해 주세요.'); return; }
+      const old = dr.cats[ci] ? dr.cats[ci].n : '';
+      if (old === nm) { editing.dlg = null; editing.msg = '이름이 바뀌지 않았습니다.'; mountCatModal(); return; }
+      catDraftRenameCat(dr, ci, nm);
+      editing.dlg = null; editing.msg = '대분류 이름을 “' + old + '”에서 “' + nm + '”(으)로 바꿨습니다 — [적용]을 누르면 반영됩니다.';
+      mountCatModal(); return;
+    }
+    if (op === 'renamesub-ok') {
+      const inp = byId('admSubRename'); const nm = String(inp && inp.value || '').trim();
+      if (!nm) { setCatModalMsg('소분류 이름을 입력해 주세요.'); return; }
+      const old = dr.cats[ci] && dr.cats[ci].subs[si] ? dr.cats[ci].subs[si].n : '';
+      if (old === nm) { editing.dlg = null; editing.msg = '이름이 바뀌지 않았습니다.'; mountCatModal(); return; }
+      catDraftRenameSub(dr, ci, si, nm);
+      editing.dlg = null; editing.msg = '소분류 이름을 “' + old + '”에서 “' + nm + '”(으)로 바꿨습니다 — 소속 품목에도 함께 반영됩니다 — [적용]을 누르면 반영됩니다.';
+      mountCatModal(); return;
+    }
+    if (op === 'delsub') { editing.dlg = { type: 'sub', ci: ci, si: si }; editing.msg = ''; mountCatModal(); return; }
+    if (op === 'delcat') { editing.dlg = { type: 'cat', ci: ci }; editing.msg = ''; mountCatModal(); return; }
+    if (op === 'move') {
+      const sel = b && b.querySelector('[data-movesel="' + ci + ':' + si + '"]');
+      const toCi = sel && sel.value !== '' ? +sel.value : -1;
+      if (!(toCi >= 0) || toCi === ci || !dr.cats[toCi]) { setCatModalMsg('이동할 대분류를 선택해 주세요.'); return; }
+      if (!dr.cats[ci] || !dr.cats[ci].subs[si]) return;
+      const sn = dr.cats[ci].subs[si].n, tn = dr.cats[toCi].n;
+      catDraftMoveSub(dr, ci, si, toCi);
+      editing.msg = '소분류 “' + sn + '”을(를) “' + tn + '”(으)로 옮겼습니다 — 소속 품목도 함께 이동합니다 — [적용]을 누르면 반영됩니다.';
+      mountCatModal(); return;
+    }
+    if (op === 'dlgcancel') { editing.dlg = null; editing.msg = ''; mountCatModal(); return; }
+    if (op === 'delfree') {
+      const g = editing.dlg; if (!g) return;
+      if (g.type === 'cat') catDraftDeleteCatAll(dr, g.ci); else catDraftDeleteSubAll(dr, g.ci, g.si);
+      editing.dlg = null; editing.msg = '삭제했습니다 — [적용]을 누르면 반영됩니다.'; mountCatModal(); return;
+    }
+    if (op === 'delmove') {
+      const g = editing.dlg; if (!g) return;
+      if (g.type === 'cat') {
+        const sel = byId('admCatMoveTo'); const toCi = sel && sel.value !== '' ? +sel.value : -1;
+        if (!(toCi >= 0) || toCi === g.ci || !dr.cats[toCi]) { setCatModalMsg('옮길 대분류를 선택해 주세요.'); return; }
+        const nm = dr.cats[g.ci].n, tn = dr.cats[toCi].n;
+        catDraftDeleteCatMove(dr, g.ci, toCi);
+        editing.dlg = null; editing.msg = '대분류 “' + nm + '”의 소분류·품목을 “' + tn + '”(으)로 옮기고 대분류를 삭제했습니다 — [적용]을 누르면 반영됩니다.';
+      } else {
+        const sel = byId('admSubMoveTo'); const toSi = sel && sel.value !== '' ? +sel.value : -1;
+        const c = dr.cats[g.ci];
+        if (!c || !(toSi >= 0) || toSi === g.si || !c.subs[toSi]) { setCatModalMsg('옮길 소분류를 선택해 주세요.'); return; }
+        const sn = c.subs[g.si].n, tn = c.subs[toSi].n;
+        catDraftDeleteSubMove(dr, g.ci, g.si, toSi);
+        editing.dlg = null; editing.msg = '소분류 “' + sn + '”의 품목을 “' + tn + '”(으)로 옮기고 소분류를 삭제했습니다 — [적용]을 누르면 반영됩니다.';
+      }
+      mountCatModal(); return;
+    }
+    if (op === 'delall') {
+      const g = editing.dlg; if (!g) return;
+      const ack = b && b.querySelector('[data-cat-ack]');
+      if (!ack || !ack.checked) { setCatModalMsg('“함께 삭제” 확인 체크박스를 먼저 선택해 주세요.'); return; }
+      if (g.type === 'cat') catDraftDeleteCatAll(dr, g.ci); else catDraftDeleteSubAll(dr, g.ci, g.si);
+      editing.dlg = null; editing.msg = '소분류·품목을 함께 삭제했습니다 — [적용]을 누르면 반영됩니다.'; mountCatModal(); return;
+    }
+    if (op === 'apply') { onApplyCategories(); return; }
+  }
+  function onDocChange(e) {
+    if (!on) return;
+    const t = e.target;
+    if (t && t.dataset && t.dataset.catAck != null) {
+      const btn = byId('admDelAllBtn');
+      if (btn) btn.disabled = !t.checked;
+      const msgEl = byId('admDlgMsg'); if (msgEl && t.checked) msgEl.textContent = '';
+    }
   }
 
   /* ---------- 되돌리기 · 저장 ---------- */
@@ -935,17 +1378,22 @@
     if (!on) return;
     if (e.key !== 'Escape') return;
     const ov = byId('admOv');
-    if (ov && ov.classList.contains('on')) { closeOverlay(); }
+    if (ov && ov.classList.contains('on')) {
+      if (editing && editing.kind === 'cats' && editing.dlg) { editing.dlg = null; editing.msg = ''; mountCatModal(); return; }
+      closeOverlay();
+    }
   }
   function onDocClick(e) {
     if (!on) return;
     const tgt = e.target; if (!tgt || !tgt.closest) return;
     const ov = byId('admOv');
     if (ov && ov.classList.contains('on') && tgt === ov) { closeOverlay(); return; }
-    const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgrep],[data-adm-imgdel],[data-adm-imgfirst],[data-adm-cfyes],[data-adm-cfno]');
+    const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cats],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgrep],[data-adm-imgdel],[data-adm-imgfirst],[data-adm-cfyes],[data-adm-cfno],[data-catop]');
     if (!el || !el.dataset) return;
     const d = el.dataset;
     if (d.admEdit != null) { const pi = +d.admEdit; editing = { pi: pi, draft: productDraftOf(pi) }; mountProductModal(true); openOverlay(); return; }
+    if (d.admCats != null) { openCatModal(); return; }
+    if (d.catop != null) { onCatOp(d, el); return; }
     if (d.admDel != null) { onDeleteProduct(+d.admDel); return; }
     if (d.admKey != null) { openKeyModal(); return; }
     if (d.admAdd != null) { editing = { pi: -1, draft: productDraftOf(-1) }; mountProductModal(true); openOverlay(); return; }
@@ -1014,6 +1462,7 @@
       wired = true;
       document.addEventListener('click', onDocClick);
       document.addEventListener('keydown', onKeydown);
+      document.addEventListener('change', onDocChange);
       window.addEventListener('resize', updateBarHeight);
     }
     window.addEventListener('beforeunload', onBeforeUnload);
@@ -1062,6 +1511,12 @@
       parsePrice: parsePrice, recalcCounts: recalcCounts, reindexCatalog: reindexCatalog,
       draftImageReplace: draftImageReplace, draftImageRemove: draftImageRemove, draftImageToFront: draftImageToFront,
       dropUploadIfUnused: dropUploadIfUnused,
+      catDraftFromState: catDraftFromState, catDraftRecalc: catDraftRecalc, catDraftAddCat: catDraftAddCat,
+      catDraftRenameCat: catDraftRenameCat, catDraftAddSub: catDraftAddSub, catDraftRenameSub: catDraftRenameSub,
+      catDraftMoveSub: catDraftMoveSub, catDraftDeleteSubMove: catDraftDeleteSubMove, catDraftDeleteSubAll: catDraftDeleteSubAll,
+      catDraftDeleteCatMove: catDraftDeleteCatMove, catDraftDeleteCatAll: catDraftDeleteCatAll,
+      catDraftIsDirty: catDraftIsDirty, applyCategoryDraft: applyCategoryDraft, afterDataChange: afterDataChange,
+      catModalHTMLFor: function (dr, dlg, msg) { return catModalHTML(dr, dlg, msg); },
       uploadQueue: function () { return uploadQueue; },
       queueUpload: function (p, b64) { uploadQueue[p] = b64; }
     }
