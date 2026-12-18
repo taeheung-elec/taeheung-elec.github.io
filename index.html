@@ -433,7 +433,12 @@ function fill(html, raw) { raw = raw || {}; return String(html)
     .replace(/\{\{(\w+)\}\}/g, (m, k) => esc(k in raw ? raw[k] : (CFG[k] != null ? CFG[k] : '')));
 } function tpl(id, raw) { const el = document.getElementById(id); return el ? fill(el.innerHTML, raw) : ''; }
 let HDR_TPL = '', FOOT_TPL = '';
-function paintStatic() { const h = document.getElementById('hdr'); if (h) { if (!HDR_TPL) HDR_TPL = h.innerHTML; h.innerHTML = fill(HDR_TPL); }
+function paintStatic() { const h = document.getElementById('hdr'); if (h) { if (!HDR_TPL) HDR_TPL = h.innerHTML; h.innerHTML = fill(HDR_TPL);
+    /* 관리자 편집으로 헤더를 다시 그린 뒤에도 검색어·검색창 상태·현재 탭 표시를 그대로 유지한다. */
+    const qe = h.querySelector('#q'); if (qe && S.q) qe.value = S.q;
+    const sw = h.querySelector('#searchWrap'); if (sw) sw.classList.toggle('on', !!S.q);
+    Array.prototype.forEach.call(h.querySelectorAll('#nav button'), function (b) { b.classList.toggle('on', b.dataset.view === S.view); });
+  }
   const f = document.getElementById('foot'); if (f) { if (!FOOT_TPL) FOOT_TPL = f.innerHTML; f.innerHTML = fill(FOOT_TPL); }
   document.title = CFG.companyName + ' 홈페이지 시안';
 }
@@ -687,12 +692,20 @@ paintStatic(); document.addEventListener('click', function (e) { if (e.target.id
     if (t.dataset.del) setQty(k, 0); else if (t.dataset.inc) setQty(k, cur + 1); else setQty(k, cur - 1); return;
   } if (t.dataset.kw != null) { S.q = t.dataset.kw; $('#q').value = S.q; $('#searchWrap').classList.add('on'); S.page = 1; setView('all'); return; }
 }); document.addEventListener('change', function (e) { if (e.target.id === 'sort') { S.sort = e.target.value; S.page = 1; render(true); } }); let qT = 0;
-$('#q').addEventListener('input', function (e) { const v = e.target.value; clearTimeout(qT);
+/* 헤더(#hdr)는 관리자 편집 후 통째로 다시 그려질 수 있으므로, 검색창·견적함·카테고리 버튼은
+   요소에 직접 붙이지 않고 document 위임(delegation)으로 받아 항상 동작하게 한다. */
+document.addEventListener('input', function (e) { if (!e.target || e.target.id !== 'q') return; const v = e.target.value; clearTimeout(qT);
   qT = setTimeout(() => { S.q = v; S.page = 1; $('#searchWrap').classList.toggle('on', !!v); render(); }, 130);
-}); $('#q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
-$('#qclr').addEventListener('click', function () { $('#q').value = ''; S.q = ''; S.page = 1; $('#searchWrap').classList.remove('on'); render(); });
-$('#qbtn').addEventListener('click', openQuote); $('#burger').addEventListener('click', function () { $('#side').classList.add('on'); $('#scrim').classList.add('on'); });
-document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { const lb = $('#lightbox'); if (lb && lb.classList.contains('on')) closeLightbox(); else closeAll(); }
+});
+document.addEventListener('keydown', function (e) {
+  if (e.target && e.target.id === 'q' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); return; }
+  if (e.key === 'Escape') { const lb = $('#lightbox'); if (lb && lb.classList.contains('on')) closeLightbox(); else closeAll(); }
+});
+document.addEventListener('click', function (e) {
+  const id = e.target && e.target.id;
+  if (id === 'qclr') { $('#q').value = ''; S.q = ''; S.page = 1; $('#searchWrap').classList.remove('on'); render(); }
+  else if (id === 'qbtn') openQuote();
+  else if (id === 'burger') { $('#side').classList.add('on'); $('#scrim').classList.add('on'); }
 });
 render();
 /* ---------- 관리자 편집 모드: admin.js 는 관리자 모드일 때만 불러옵니다 ---------- */
