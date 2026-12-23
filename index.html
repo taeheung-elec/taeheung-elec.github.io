@@ -708,10 +708,46 @@ document.addEventListener('click', function (e) {
   else if (id === 'burger') { $('#side').classList.add('on'); $('#scrim').classList.add('on'); }
 });
 render();
+/* ---------- 방문 횟수 카운터 (무료 공개 API: abacus.jasoncameron.dev) ----------
+   · 일반 모드: 방문자가 페이지를 열면 sessionStorage 로 세션당 1회만 조용히 +1 (화면에는 표시하지 않음)
+   · 관리자 모드: admin.js 가 TH_VISIT.getCount() 로 현재 값만 조회 (숫자를 올리지 않음)
+   · 실패·차단·타임아웃은 모두 조용히 무시하고 페이지 기능에 영향을 주지 않습니다. */
+window.TH_VISIT = (function () {
+  var NS = 'taeheung-elec-github-io', KEY = 'visits', SKEY = 'th_visit_counted';
+  var HIT_URL = 'https://abacus.jasoncameron.dev/hit/' + NS + '/' + KEY;
+  var GET_URL = 'https://abacus.jasoncameron.dev/get/' + NS + '/' + KEY;
+  var TIMEOUT_MS = 8000, memCounted = false;
+  function request(url) {
+    return new Promise(function (resolve, reject) {
+      if (typeof fetch !== 'function') { reject(new Error('fetch unavailable')); return; }
+      var done = false, ctl = null, tm = 0;
+      function finish(fn, val) { if (done) return; done = true; if (tm) clearTimeout(tm); fn(val); }
+      try { if (typeof AbortController === 'function') ctl = new AbortController(); } catch (e) {}
+      tm = setTimeout(function () { try { if (ctl) ctl.abort(); } catch (e) {} finish(reject, new Error('timeout')); }, TIMEOUT_MS);
+      try {
+        fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+          .then(function (r) { if (!r || !r.ok) throw new Error('HTTP ' + (r && r.status)); return r.json(); })
+          .then(function (j) { finish(resolve, j); })
+          .catch(function (e) { finish(reject, e || new Error('fetch failed')); });
+      } catch (e) { finish(reject, e); }
+    });
+  }
+  function valueOf(j) { var n = j ? Number(j.value) : NaN; if (!isFinite(n) || n < 0) throw new Error('bad response'); return Math.floor(n); }
+  function countVisit() {
+    var seen = memCounted;
+    try { if (sessionStorage.getItem(SKEY)) seen = true; sessionStorage.setItem(SKEY, '1'); } catch (e) {}
+    memCounted = true;
+    if (seen) return;
+    request(HIT_URL).catch(function () {});
+  }
+  function getCount() { return request(GET_URL).then(valueOf); }
+  return { HIT_URL: HIT_URL, GET_URL: GET_URL, SESSION_KEY: SKEY, countVisit: countVisit, getCount: getCount };
+})();
+function isAdminUrl() { try { return typeof location !== 'undefined' && /[?&]edit=1(?:&|$)/.test(location.search || ''); } catch (e) { return false; } }
 /* ---------- 관리자 편집 모드: admin.js 는 관리자 모드일 때만 불러옵니다 ---------- */
 let admLoading = false;
 function loadAdmin() { if (window.TH_ADMIN) { window.TH_ADMIN.start(); return; } if (admLoading) return; admLoading = true;
-  const s = document.createElement('script'); s.src = 'admin.js?v=7'; s.id = 'admin-js';
+  const s = document.createElement('script'); s.src = 'admin.js?v=8'; s.id = 'admin-js';
   s.onload = function () { admLoading = false; if (window.TH_ADMIN) window.TH_ADMIN.start(); else toast('관리자 편집 기능을 불러오지 못했습니다'); };
   s.onerror = function () { admLoading = false; toast('관리자 편집 기능을 불러오지 못했습니다'); };
   document.body.appendChild(s);
@@ -721,7 +757,7 @@ document.addEventListener('click', function (e) { const b = e.target && e.target
   if (!b || !b.dataset || b.dataset.adminToggle == null) return; if (e.preventDefault) e.preventDefault();
   if (window.TH_ADMIN && window.TH_ADMIN.isOn && window.TH_ADMIN.isOn()) window.TH_ADMIN.stop(); else loadAdmin();
 });
-if (typeof location !== 'undefined' && /[?&]edit=1(?:&|$)/.test(location.search || '')) loadAdmin();
+if (typeof location !== 'undefined') { try { if (isAdminUrl()) loadAdmin(); else window.TH_VISIT.countVisit(); } catch (e) {} }
 </script>
 </body>
 </html>

@@ -44,6 +44,7 @@
   let uploadQueue = {};           // images/<파일> -> base64 (아직 GitHub에 올리지 않은 사진)
   let busy = false;               // 저장 작업 중 여부
   let replacingIdx = -1;          // [변경] 버튼으로 교체하려는 사진의 순번 (0부터)
+  let visitSeq = 0;               // 방문 횟수 조회 순번 (늦게 도착한 이전 응답 무시)
 
   /* ---------- 작은 도구 ---------- */
   function deepClone(x) { return JSON.parse(JSON.stringify(x)); }
@@ -544,6 +545,13 @@
     '.adm-sp{flex:1 1 auto}',
     '.adm-pend{font-size:.72rem;padding:2px 8px;border-radius:10px;white-space:nowrap;background:rgba(255,255,255,.08);color:#B7C6D8}',
     '.adm-pend.on{background:rgba(227,155,0,.28);color:#FFE0A0;font-weight:700}',
+    '.adm-visitwrap{display:flex;align-items:center;margin-left:2px}',
+    '.adm-visit{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 11px;border-radius:999px;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.1);color:#F3F6FA;font-family:var(--sans);font-size:.76rem;font-weight:700;white-space:nowrap;cursor:pointer;line-height:1;font-variant-numeric:tabular-nums}',
+    '.adm-visit:hover{background:rgba(255,255,255,.2)}',
+    '.adm-visit:active{transform:translateY(1px)}',
+    '.adm-visit:disabled,.adm-visit.loading{opacity:.75;cursor:progress}',
+    '.adm-visit.err{color:#FFD970;border-color:rgba(255,217,112,.45)}',
+    '@media (max-width:640px){.adm-bar-in .adm-visitwrap{order:-1;flex:1 0 100%;justify-content:flex-end;margin:0 0 2px}}',
     '.adm-msg{padding:5px 12px;font-size:.76rem;color:#FFE9A8;background:rgba(0,0,0,.22);text-align:center}',
     '.adm-msg:empty{display:none}',
     '.adm-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:30px;padding:0 11px;border-radius:7px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:.78rem;font-weight:600;white-space:nowrap;cursor:pointer}',
@@ -682,6 +690,7 @@
         '<button type="button" class="adm-b" data-adm-undo="1">되돌리기</button>' +
         '<button type="button" class="adm-b adm-primary" data-adm-save="1">실제 홈페이지에 저장</button>' +
         '<button type="button" class="adm-b" data-adm-exit="1">편집 끝내기</button>' +
+        '<span class="adm-visitwrap"><button type="button" class="adm-visit" id="admVisit" data-adm-visit="1" title="방문 횟수 — 클릭하면 최신 숫자로 새로고침" aria-label="방문 횟수 새로고침">👁 방문 …</button></span>' +
       '</div>' +
       '<div class="adm-msg" id="admMsg" role="status"></div>';
     document.body.insertBefore(bar, document.body.firstChild);
@@ -698,6 +707,36 @@
   function updateBarHeight() {
     const bar = byId('admBar'); if (!bar) return;
     document.body.style.setProperty('--adm-h', bar.offsetHeight + 'px');
+  }
+  /* ---------- 방문 횟수 배지 (관리자 모드에서는 조회만, 숫자를 올리지 않음) ---------- */
+  function fmtVisit(n) { return String(Math.max(0, Math.floor(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function setVisitBadge(text, state) {
+    const el = byId('admVisit'); if (!el) return;
+    el.textContent = text;
+    el.classList.remove('loading', 'err');
+    if (state) el.classList.add(state);
+    el.disabled = state === 'loading';
+    updateBarHeight();
+  }
+  function refreshVisit() {
+    const el = byId('admVisit'); if (!el) return;
+    const seq = ++visitSeq;
+    if (el.dataset.loaded === '1') { el.classList.add('loading'); el.disabled = true; }
+    else setVisitBadge('👁 방문 …', 'loading');
+    function fail() {
+      if (seq !== visitSeq || !on) return;
+      el.dataset.loaded = '1';
+      setVisitBadge('방문수 확인 불가', 'err');
+    }
+    const getter = window.TH_VISIT && window.TH_VISIT.getCount;
+    if (typeof getter !== 'function') { fail(); return; }
+    let p;
+    try { p = getter(); } catch (e) { fail(); return; }
+    Promise.resolve(p).then(function (n) {
+      if (seq !== visitSeq || !on) return;
+      el.dataset.loaded = '1';
+      setVisitBadge('👁 방문 ' + fmtVisit(n) + '회', '');
+    }).catch(fail);
   }
   function setMsg(text) { const el = byId('admMsg'); if (el) el.textContent = text || ''; updateBarHeight(); }
   function updateKeyStatus() {
@@ -1388,7 +1427,7 @@
     const tgt = e.target; if (!tgt || !tgt.closest) return;
     const ov = byId('admOv');
     if (ov && ov.classList.contains('on') && tgt === ov) { closeOverlay(); return; }
-    const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cats],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgrep],[data-adm-imgdel],[data-adm-imgfirst],[data-adm-cfyes],[data-adm-cfno],[data-catop]');
+    const el = tgt.closest('[data-adm-edit],[data-adm-del],[data-adm-key],[data-adm-add],[data-adm-cats],[data-adm-cfg],[data-adm-undo],[data-adm-save],[data-adm-exit],[data-adm-visit],[data-adm-mclose],[data-adm-keytest],[data-adm-keydel],[data-adm-applyprod],[data-adm-applycfg],[data-adm-addspec],[data-adm-delspec],[data-adm-imgadd],[data-adm-imgrep],[data-adm-imgdel],[data-adm-imgfirst],[data-adm-cfyes],[data-adm-cfno],[data-catop]');
     if (!el || !el.dataset) return;
     const d = el.dataset;
     if (d.admEdit != null) { const pi = +d.admEdit; editing = { pi: pi, draft: productDraftOf(pi) }; mountProductModal(true); openOverlay(); return; }
@@ -1401,6 +1440,7 @@
     if (d.admUndo != null) { onUndo(); return; }
     if (d.admSave != null) { onSave(); return; }
     if (d.admExit != null) { stop(); return; }
+    if (d.admVisit != null) { refreshVisit(); return; }
     if (d.admMclose != null) { closeOverlay(); return; }
     if (d.admKeytest != null) { onKeyTest(); return; }
     if (d.admKeydel != null) { onKeyDelete(); return; }
@@ -1467,6 +1507,7 @@
     }
     window.addEventListener('beforeunload', onBeforeUnload);
     updateKeyStatus(); updateDirtyUI(); updateBarHeight();
+    refreshVisit();
     try {
       const u = new URL(location.href);
       if (u.searchParams.get('edit') !== '1') { u.searchParams.set('edit', '1'); history.replaceState(null, '', u.pathname + u.search + u.hash); }
@@ -1475,7 +1516,7 @@
     toast('관리자 편집 모드가 켜졌습니다');
   }
   function doStop() {
-    on = false; window.TH_ADMIN_ON = false;
+    on = false; window.TH_ADMIN_ON = false; visitSeq++;
     closeOverlay();
     const bar = byId('admBar'); if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
     const ov = byId('admOv'); if (ov && ov.parentNode) { ov.parentNode.removeChild(ov); }
